@@ -14,13 +14,22 @@ import java.util.Optional;
 public class Catalogue {
 
     private final List<Document> documents = new ArrayList<>();
+    private final List<DocumentNormalise> documentsNormalises = new ArrayList<>();
+
+    private record DocumentNormalise(Document document, String titreNormalise) {
+    }
 
     public synchronized void ajouter(Document document) {
         documents.add(document);
+        documentsNormalises.add(new DocumentNormalise(document, sansAccents(document.titre())));
     }
 
     public Optional<Document> parCode(String code) {
-        return documents.stream()
+        final List<Document> copie;
+        synchronized (this) {
+            copie = new ArrayList<>(documents);
+        }
+        return copie.stream()
                 .filter(document -> document.code().equals(code))
                 .findFirst();
     }
@@ -30,12 +39,16 @@ public class Catalogue {
      *
      * @return au plus {@code maximum} documents, dans l'ordre du catalogue
      */
-    public synchronized List<Document> rechercherParTitre(String texte, int maximum) {
+    public List<Document> rechercherParTitre(String texte, int maximum) {
+        final List<DocumentNormalise> copie;
+        synchronized (this) {
+            copie = new ArrayList<>(documentsNormalises);
+        }
         String recherche = sansAccents(texte);
         List<Document> resultats = new ArrayList<>();
-        for (Document document : documents) {
-            if (sansAccents(document.titre()).contains(recherche)) {
-                resultats.add(document);
+        for (DocumentNormalise entree : copie) {
+            if (entree.titreNormalise().contains(recherche)) {
+                resultats.add(entree.document());
                 if (resultats.size() == maximum) {
                     break;
                 }
