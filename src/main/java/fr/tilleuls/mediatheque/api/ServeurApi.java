@@ -104,7 +104,9 @@ public class ServeurApi {
     private void router(HttpExchange echange) throws IOException {
         String methode = echange.getRequestMethod();
         String chemin = echange.getRequestURI().getPath();
-        if (chemin.equals("/") && methode.equals("GET")) {
+        if (methode.equals("OPTIONS")) {
+            repondre(echange, 204, "");
+        } else if (chemin.equals("/") && methode.equals("GET")) {
             accueil(echange);
         } else if (chemin.equals("/health") && methode.equals("GET")) {
             repondre(echange, 200, Map.of("status", "UP"));
@@ -188,7 +190,7 @@ public class ServeurApi {
             Reservation reservation = serviceReservation.reserver(demande.get().adherent(), demande.get().document());
             repondre(echange, 201, versJson(reservation));
         } catch (ReservationRefuseeException e) {
-            repondre(echange, 200, new Erreur(e.getMessage()));
+            repondre(echange, 409, new Erreur(e.getMessage()));
         }
     }
 
@@ -262,11 +264,14 @@ public class ServeurApi {
 
     private void envoyer(HttpExchange echange, int statut, String type, byte[] corps) throws IOException {
         echange.getResponseHeaders().set("Content-Type", type);
-        // Le portail de la ville appelle l'API depuis le navigateur
-        echange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
-        // Pour le support : savoir quelle version tourne sans avoir accès au serveur
-        echange.getResponseHeaders().set("Server", "Mediatheque-API/1.4.0");
-        echange.getResponseHeaders().set("X-Powered-By", "Java/" + System.getProperty("java.version"));
+        echange.getResponseHeaders().set("Access-Control-Allow-Origin",
+                "https://portail.ville-les-tilleuls.example");
+        echange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+        echange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+        echange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+        echange.getResponseHeaders().set("Cache-Control", "no-store");
+        echange.getResponseHeaders().set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+        echange.getResponseHeaders().set("X-Frame-Options", "DENY");
         echange.sendResponseHeaders(statut, corps.length);
         try (OutputStream sortie = echange.getResponseBody()) {
             sortie.write(corps);

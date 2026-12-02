@@ -94,3 +94,148 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: '1'
+
+  tests-api:
+    needs: tests-unitaires
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Construire le jar
+        run: ./mvnw -B package -DskipTests
+
+      - name: Installer Hurl 8.1.0
+        run: |
+          curl -fsSLO https://github.com/Orange-OpenSource/hurl/releases/download/8.1.0/hurl-8.1.0-x86_64-unknown-linux-gnu.tar.gz
+          tar -xzf hurl-8.1.0-x86_64-unknown-linux-gnu.tar.gz
+          sudo mv hurl-8.1.0-x86_64-unknown-linux-gnu/bin/hurl /usr/local/bin/hurl
+          hurl --version
+
+      - name: Démarrer l'API
+        run: java -jar target/mediatheque-api.jar > api.log 2>&1 &
+
+      - name: Attendre l'API
+        run: |
+          ready=false
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8080/health; then
+              ready=true
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ready" != "true" ]; then
+            echo "L'API n'a pas répondu après 60 secondes"
+            cat api.log
+            exit 1
+          fi
+
+      - name: Tests API Hurl
+        run: hurl --test --variable base=http://localhost:8080 --report-junit rapport-hurl.xml --report-html rapport-hurl tests-api/
+
+      - name: Afficher les logs API en cas d'échec
+        if: failure()
+        run: cat api.log
+
+      - name: Rapports Hurl
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: rapports-hurl
+          if-no-files-found: warn
+          path: |
+            rapport-hurl.xml
+            rapport-hurl/
+            api.log
+
+  performance:
+    needs: tests-api
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Construire le jar
+        run: ./mvnw -B package -DskipTests
+
+      - name: Installer JMeter 5.6.3
+        run: |
+          curl -fsSLO https://archive.apache.org/dist/jmeter/binaries/apache-jmeter-5.6.3.zip
+          unzip -q apache-jmeter-5.6.3.zip
+
+      - name: Démarrer l'API
+        run: java -jar target/mediatheque-api.jar > api-performance.log 2>&1 &
+
+      - name: Attendre l'API
+        run: |
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:8080/health && exit 0
+            sleep 2
+          done
+          cat api-performance.log
+          exit 1
+
+      - name: Test de charge avec 20 utilisateurs
+        run: |
+          apache-jmeter-5.6.3/bin/jmeter -n -t perf/recherche.jmx -Jutilisateurs=20 -l resultats.jtl -e -o rapport-jmeter
+
+      - name: Contrôler le P95
+        run: |
+          p95=$(jq -r '.Total.pct2ResTime' rapport-jmeter/statistics.json)
+          echo "P95=${p95} ms"
+          awk -v p95="$p95" 'BEGIN { if (p95 >= 300) exit 1 }'
+
+      - name: Rapport JMeter
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: rapport-jmeter
+          if-no-files-found: error
+          path: |
+            rapport-jmeter/
+            resultats.jtl
+            api-performance.log
+
+  securite-api:
+    needs: tests-api
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Construire le jar
+        run: ./mvnw -B package -DskipTests
+
+      - name: Démarrer l'API
+        run: java -jar target/mediatheque-api.jar > api-zap.log 2>&1 &
+
+      - name: Attendre l'API
+        run: |
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:8080/health && exit 0
+            sleep 2
+          done
+          cat api-zap.log
+          exit 1
+
+      - name: Scan OWASP ZAP baseline
+        uses: zaproxy/action-baseline@v0.15.0
+        with:
+          target: 'http://localhost:8080'
+          rules_file_name: '.zap/rules.tsv'
+          allow_issue_writing: 'false'
+          fail_action: 'true'
+          artifact_name: 'rapport-zap'
